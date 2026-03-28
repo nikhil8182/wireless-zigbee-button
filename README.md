@@ -17,9 +17,22 @@ A standalone wireless button system using ESP32-C6 Zigbee to control Home Assist
   |  RGB LED       |          |  forwards to   |          |  HA REST API   |          |                |
   |                |          |  serial + UART |          |                |          |                |
   +----------------+          +----------------+          +----------------+          +----------------+
-       Battery /                   USB / 5V                    USB / 5V
-       Powerbank
+       Battery /           |       USB / 5V                    USB / 5V
+       Powerbank           |
+                           |
+                  +----------------+
+                  |                |
+                  |  ROUTER (C6)   |  (Optional — extends range)
+                  |  Range Extender|
+                  |                |
+                  |  Relays Zigbee |
+                  |  packets for   |
+                  |  distant nodes |
+                  +----------------+
+                       USB / 5V
 ```
+
+When a switch is too far from the hub, place a router in between. The Zigbee mesh routes packets through the router automatically — no config changes needed on the switch or hub.
 
 ## Hardware
 
@@ -29,6 +42,7 @@ A standalone wireless button system using ESP32-C6 Zigbee to control Home Assist
 |-----------|-------|------|
 | **Switch** | ESP32-C6 Super Mini | Wireless button (Zigbee End Device) |
 | **Hub** | ESP32-C6 Super Mini | Zigbee Coordinator + UART output |
+| **Router** | ESP32-C6 Super Mini | Range extender (Zigbee Router) — optional |
 | **WiFi Bridge** | ESP32 DevKit V1 | WiFi → Home Assistant REST API |
 
 ### Wiring
@@ -81,6 +95,16 @@ The switch uses the built-in BOOT button on GPIO 9. To add an external button:
 | Green | Device connected, toggle received |
 | Red | Switch disconnected / timeout |
 
+### Router (ESP32-C6)
+
+| LED Color | Meaning |
+|-----------|---------|
+| White | Booting |
+| Blue | Searching for hub network |
+| Green | Joined network, relaying |
+| Yellow flash | Packet being relayed |
+| Blink Red | Disconnected / hub not found |
+
 ## Project Structure
 
 ```
@@ -109,6 +133,15 @@ wireless-zigbee-button/
     sdkconfig.defaults       # ZB_ZCZR role, partition table
     partitions.csv
 
+  zb_router/                 # Zigbee Router — Range extender firmware
+    main/
+      main.c                 # Joins network, relays packets, LED status
+      idf_component.yml      # Dependencies: zigbee libs, led_strip
+      CMakeLists.txt
+    CMakeLists.txt
+    sdkconfig.defaults       # ZB_ZCZR role (router), partition table
+    partitions.csv
+
   wifi_bridge/               # WiFi Bridge — Arduino firmware for ESP32
     wifi_bridge.ino           # Reads UART from hub, calls HA REST API
 
@@ -127,6 +160,18 @@ wireless-zigbee-button/
   - Sends `on_off toggle` command via Zigbee
   - Watchdog auto-retries join every 20s if disconnected
   - All Zigbee operations are thread-safe (scheduler alarms)
+
+### Router (`zb_router`)
+
+- **Role**: Zigbee Router (ZR) — range extender
+- **LED**: WS2812 NeoPixel on GPIO 8
+- **Behavior**:
+  - Joins the coordinator's network via steering
+  - Remembers network across reboots (no factory reset)
+  - Keeps `permit_join` open so distant end devices join through it
+  - ZBOSS stack handles mesh routing transparently
+  - Flashes yellow when relaying traffic
+- **Placement**: Between coordinator and distant switches, always USB-powered
 
 ### Hub (`zb_coordinator`)
 
@@ -189,7 +234,16 @@ idf.py build
 idf.py -p /dev/cu.usbmodemXXXX erase-flash flash
 ```
 
-### 2. Build & Flash Hub
+### 2. Build & Flash Router (Optional)
+
+```bash
+cd zb_router
+idf.py set-target esp32c6
+idf.py build
+idf.py -p /dev/cu.usbmodemXXXX erase-flash flash
+```
+
+### 3. Build & Flash Hub
 
 ```bash
 cd zb_coordinator
@@ -198,7 +252,7 @@ idf.py build
 idf.py -p /dev/cu.usbmodemXXXX erase-flash flash
 ```
 
-### 3. Configure & Flash WiFi Bridge
+### 4. Configure & Flash WiFi Bridge
 
 Edit `wifi_bridge/wifi_bridge.ino`:
 - Set `WIFI_SSID` and `WIFI_PASS`
@@ -211,13 +265,13 @@ arduino-cli compile --fqbn esp32:esp32:esp32 wifi_bridge
 arduino-cli upload --fqbn esp32:esp32:esp32 --port /dev/cu.usbserial-XXXX wifi_bridge
 ```
 
-### 4. Wire Hub to WiFi Bridge
+### 5. Wire Hub to WiFi Bridge
 
 Connect C6 Hub **GPIO 21** → ESP32 **GPIO 16**, and **GND** to **GND**.
 
-### 5. Power Up
+### 6. Power Up
 
-Power all three boards. The switch will auto-join the hub's network within seconds.
+Power all boards. The router (if used) will join the hub's network first, then the switch will auto-join — either directly to the hub or through the router, whichever has better signal.
 
 ## Dashboard (Optional)
 
@@ -260,6 +314,8 @@ Features:
 | Switch blinks red | Hub not found. Check hub is running (cyan/green LED). |
 | Hub stays blue | Network formation failed. Erase flash and reflash. |
 | Hub red, switch green | Stale credentials. Power cycle switch (auto factory-resets). |
+| Router stays blue | Hub not running. Power up hub first, then router. |
+| Router blinks red | Can't find hub. Check hub is on (cyan/green). Erase router flash and reflash. |
 | WiFi bridge won't connect | Check SSID/password. Ensure 2.4 GHz band is enabled on router. |
 | HA not toggling | Verify HA token and entity ID. Test with `curl` first. |
 | No UART data | Check wiring: Hub GPIO 21 → Bridge GPIO 16, GND connected. |
@@ -269,6 +325,7 @@ Features:
 - Replace WiFi bridge ESP32 with integrated PCB
 - Add battery monitoring for switch
 - Support multiple switches per hub
+- Support multiple routers for full-house mesh coverage
 - OTA firmware updates
 
 ## License
